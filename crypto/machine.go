@@ -48,6 +48,7 @@ type OlmMachine struct {
 	// Never ask the server for keys automatically as a side effect during Megolm decryption.
 	DisableDecryptKeyFetching bool
 	keyFetchAttempted         *exsync.Set[userSenderKeyTuple]
+	impersonatable            impersonatableDevices
 
 	// Don't mark outbound Olm sessions as shared for devices they were initially sent to.
 	DisableSharedGroupSessionTracking bool
@@ -113,7 +114,7 @@ type OlmMachine struct {
 
 type MegolmDecryptLock func(ctx context.Context, sessID id.SessionID, storeOnly bool, cb func(context.Context) error) error
 
-// StateStore is used by OlmMachine to get room state information that's needed for encryption.
+// StateStore provides room state for encryption. MSC4350 validation also uses IsInRoom when the store implements it.
 type StateStore interface {
 	// IsEncrypted returns whether a room is encrypted.
 	IsEncrypted(context.Context, id.RoomID) (bool, error)
@@ -259,6 +260,15 @@ func (mach *OlmMachine) GetAccount() *OlmAccount {
 	return mach.account
 }
 
+// ImpersonatableDeviceKeys generates MSC4350 impersonatable device keys for the given user, signed by this device.
+// deviceID identifies the target user's device, such as a device created by an appservice or a separate login.
+func (mach *OlmMachine) ImpersonatableDeviceKeys(target id.UserID, deviceID id.DeviceID) (*mautrix.DeviceKeys, error) {
+	if mach.account == nil {
+		return nil, ErrOlmAccountNotLoaded
+	}
+	return mach.account.getImpersonatableKeys(mach.Client.UserID, mach.Client.DeviceID, target, deviceID)
+}
+
 // OwnIdentity returns this device's id.Device struct
 func (mach *OlmMachine) OwnIdentity() *id.Device {
 	return &id.Device{
@@ -297,7 +307,9 @@ func (mach *OlmMachine) AddAppserviceListener(ep ASEventProcessor) {
 }
 
 func (mach *OlmMachine) HandleDeviceLists(ctx context.Context, dl *mautrix.DeviceLists, since string) {
+	mach.impersonatable.invalidate(dl.Left)
 	if len(dl.Changed) > 0 {
+		mach.impersonatable.invalidate(dl.Changed)
 		traceID := time.Now().Format("15:04:05.000000")
 		mach.Log.Debug().
 			Str("trace_id", traceID).

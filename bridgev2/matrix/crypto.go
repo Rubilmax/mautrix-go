@@ -17,13 +17,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/lib/pq"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
 	"go.mau.fi/util/exerrors"
+	"go.mau.fi/util/exsync"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/appservice"
 	"maunium.net/go/mautrix/beeperstream"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -57,6 +60,8 @@ type CryptoHelper struct {
 	cancelSync func()
 
 	cancelPeriodicDeleteLoop func()
+	impersonationLock        exsync.KeyedMutex[id.UserID]
+	impersonatablePuppets    *exsync.Map[id.UserID, weak.Pointer[appservice.IntentAPI]]
 }
 
 func NewCryptoHelper(c *Connector) Crypto {
@@ -72,6 +77,10 @@ func NewCryptoHelper(c *Connector) Crypto {
 }
 
 func (helper *CryptoHelper) Init(ctx context.Context) error {
+	if helper.bridge.Config.Encryption.MSC4350 && !helper.bridge.Config.Encryption.MSC4190 {
+		return fmt.Errorf("encryption.msc4350 requires encryption.msc4190")
+	}
+	helper.impersonatablePuppets = exsync.NewMap[id.UserID, weak.Pointer[appservice.IntentAPI]]()
 	if len(helper.bridge.Config.Encryption.PickleKey) == 0 {
 		panic("CryptoPickleKey not set")
 	}
@@ -484,8 +493,20 @@ func (helper *CryptoHelper) Decrypt(ctx context.Context, evt *event.Event) (*eve
 }
 
 func (helper *CryptoHelper) Encrypt(ctx context.Context, roomID id.RoomID, evtType event.Type, content *event.Content) (err error) {
+	return helper.encryptAs(ctx, roomID, evtType, content, nil)
+}
+
+func (helper *CryptoHelper) encryptAs(ctx context.Context, roomID id.RoomID, evtType event.Type, content *event.Content, intent *appservice.IntentAPI) (err error) {
 	helper.lock.RLock()
 	defer helper.lock.RUnlock()
+	if intent != nil && helper.bridge.Config.Encryption.MSC4350 && intent.UserID != helper.client.UserID {
+		if err = helper.ensureImpersonatable(ctx, intent); err != nil {
+			if !intent.IsCustomPuppet {
+				return fmt.Errorf("failed to register impersonatable ghost device: %w", err)
+			}
+			logDoublePuppetImpersonationError(ctx, intent.UserID, err)
+		}
+	}
 	var encrypted *event.EncryptedEventContent
 	encrypted, err = helper.mach.EncryptMegolmEvent(ctx, roomID, evtType, content)
 	if err != nil {

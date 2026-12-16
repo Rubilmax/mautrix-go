@@ -120,6 +120,9 @@ func (dp *doublePuppetUtil) Setup(ctx context.Context, mxid id.UserID, savedAcce
 		if resp.UserID != mxid {
 			err = ErrMismatchingMXID
 		} else {
+			if dp.br.Config.Encryption.MSC4350 {
+				intent.DeviceID = resp.DeviceID
+			}
 			newAccessToken = savedAccessToken
 		}
 	}

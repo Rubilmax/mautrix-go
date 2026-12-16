@@ -464,6 +464,10 @@ encryption:
     # Requires the homeserver to support MSC4190 and the device masquerading parts of MSC3202.
     # Only relevant when using end-to-bridge encryption, required when using encryption with next-gen auth (MSC3861).
     msc4190: false
+    # Register MSC4350 impersonatable devices for encrypted messages from ghosts and double puppets.
+    # Requires msc4190 and a homeserver that preserves impersonator signatures in /keys/query.
+    # The bridge bot must be cross-signed for clients to trust its messages.
+    msc4350: false
     # Whether to encrypt reactions and reply metadata as per MSC4392.
     # This is not supported by most clients.
     msc4392: false

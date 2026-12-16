@@ -314,6 +314,46 @@ type DeviceKeys struct {
 	Extra      map[string]any        `json:",embed,unknown"`
 }
 
+const MSC4350ImpersonatorKey = "fi.mau.msc4350.impersonator"
+
+// ImpersonatorDeviceKeys describes the device referenced by an MSC4350 grant.
+type ImpersonatorDeviceKeys struct {
+	UserID     id.UserID      `json:"user_id"`
+	DeviceID   id.DeviceID    `json:"device_id"`
+	Algorithms []id.Algorithm `json:"algorithms"`
+	Keys       KeyMap         `json:"keys"`
+	Extra      map[string]any `json:",embed,unknown"`
+}
+
+// GetImpersonator decodes the optional MSC4350 extension independently of the device keys response.
+func (keys DeviceKeys) GetImpersonator() (*ImpersonatorDeviceKeys, error) {
+	value, ok := keys.Extra[MSC4350ImpersonatorKey]
+	if !ok {
+		return nil, nil
+	}
+	impersonator, typed := value.(*ImpersonatorDeviceKeys)
+	if !typed {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &impersonator); err != nil {
+			return nil, err
+		}
+	}
+	if impersonator == nil || impersonator.UserID == "" || impersonator.DeviceID == "" ||
+		len(impersonator.Algorithms) == 0 || len(impersonator.Keys) == 0 {
+		return nil, fmt.Errorf("invalid MSC4350 impersonator device keys")
+	}
+	if _, ok = impersonator.Extra["signatures"]; ok {
+		return nil, fmt.Errorf("MSC4350 impersonator device keys contain signatures")
+	}
+	if _, ok = impersonator.Extra[MSC4350ImpersonatorKey]; ok {
+		return nil, fmt.Errorf("MSC4350 impersonator device keys contain an impersonator")
+	}
+	return impersonator, nil
+}
+
 type CrossSigningKeys struct {
 	UserID     id.UserID               `json:"user_id"`
 	Usage      []id.CrossSigningUsage  `json:"usage"`

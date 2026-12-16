@@ -92,6 +92,7 @@ func (as *ASIntent) SendMessage(ctx context.Context, roomID id.RoomID, eventType
 			Extra:  content.Raw,
 		})
 	}
+	send := mautrix.ReqSendEvent{Timestamp: extra.Timestamp.UnixMilli(), TransactionID: extra.TransactionID}
 	if (eventType != event.EventReaction || as.Connector.Config.Encryption.MSC4392) && eventType != event.EventRedaction {
 		msgContent, ok := content.Parsed.(*event.MessageEventContent)
 		if ok && eventType == event.EventMessage {
@@ -103,21 +104,22 @@ func (as *ASIntent) SendMessage(ctx context.Context, roomID id.RoomID, eventType
 			if as.Connector.Crypto == nil {
 				return nil, fmt.Errorf("room is encrypted, but bridge isn't configured to support encryption")
 			}
-			if as.Matrix().IsCustomPuppet {
+			intent := as.Matrix()
+			if intent.IsCustomPuppet {
 				if extra.Timestamp.IsZero() {
-					as.Matrix().AddDoublePuppetValue(content)
+					intent.AddDoublePuppetValue(content)
 				} else {
-					as.Matrix().AddDoublePuppetValueWithTS(content, extra.Timestamp.UnixMilli())
+					intent.AddDoublePuppetValueWithTS(content, send.Timestamp)
 				}
 			}
-			err = as.Connector.Crypto.Encrypt(ctx, roomID, eventType, content)
+			err = as.Connector.encryptAs(ctx, roomID, eventType, content, intent)
 			if err != nil {
 				return nil, err
 			}
-			eventType = event.EventEncrypted
+			return intent.SendMessageEvent(ctx, roomID, event.EventEncrypted, content, send)
 		}
 	}
-	return as.Matrix().SendMessageEvent(ctx, roomID, eventType, content, mautrix.ReqSendEvent{Timestamp: extra.Timestamp.UnixMilli(), TransactionID: extra.TransactionID})
+	return as.Matrix().SendMessageEvent(ctx, roomID, eventType, content, send)
 }
 
 func (as *ASIntent) fillMemberEvent(ctx context.Context, roomID id.RoomID, userID id.UserID, content *event.Content) {

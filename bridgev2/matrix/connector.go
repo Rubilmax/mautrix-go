@@ -59,6 +59,11 @@ type Crypto interface {
 	BeeperStreamPublisher() bridgev2.BeeperStreamPublisher
 }
 
+type impersonationCrypto interface {
+	encryptAs(context.Context, id.RoomID, event.Type, *event.Content, *appservice.IntentAPI) error
+	prepareDoublePuppetImpersonation(context.Context, *appservice.IntentAPI)
+}
+
 type Connector struct {
 	AS           *appservice.AppService
 	Bot          *appservice.IntentAPI
@@ -690,6 +695,9 @@ func (br *Connector) NewUserIntent(ctx context.Context, userID id.UserID, access
 		}
 		return nil, accessToken, err
 	}
+	if crypto, ok := br.Crypto.(impersonationCrypto); ok && br.Config.Encryption.MSC4350 {
+		crypto.prepareDoublePuppetImpersonation(ctx, intent)
+	}
 	br.doublePuppetIntents.Set(userID, intent)
 	return br.newASIntent(userID, br.getDoublePuppetIntent), newToken, nil
 }
@@ -786,6 +794,13 @@ func (br *Connector) GetEventSizeLimit(ctx context.Context, roomID id.RoomID) in
 	return 64000
 }
 
+func (br *Connector) encryptAs(ctx context.Context, roomID id.RoomID, eventType event.Type, content *event.Content, intent *appservice.IntentAPI) error {
+	if crypto, ok := br.Crypto.(impersonationCrypto); ok && br.Config.Encryption.MSC4350 {
+		return crypto.encryptAs(ctx, roomID, eventType, content, intent)
+	}
+	return br.Crypto.Encrypt(ctx, roomID, eventType, content)
+}
+
 func (br *Connector) BatchSend(ctx context.Context, roomID id.RoomID, req *mautrix.ReqBeeperBatchSend, extras []*bridgev2.MatrixSendExtra) (*mautrix.RespBeeperBatchSend, error) {
 	if encrypted, err := br.isEncrypted(ctx, roomID); err != nil {
 		return nil, fmt.Errorf("failed to check if room is encrypted: %w", err)
@@ -796,7 +811,13 @@ func (br *Connector) BatchSend(ctx context.Context, roomID id.RoomID, req *mautr
 				intent.AddDoublePuppetValueWithTS(&evt.Content, evt.Timestamp)
 			}
 			if evt.Type != event.EventEncrypted && (evt.Type != event.EventReaction || br.Config.Encryption.MSC4392) {
-				err = br.Crypto.Encrypt(ctx, roomID, evt.Type, &evt.Content)
+				sender := intent
+				if br.Config.Encryption.MSC4350 && sender == nil {
+					if _, isGhost := br.ParseGhostMXID(evt.Sender); isGhost {
+						sender = br.AS.Intent(evt.Sender)
+					}
+				}
+				err = br.encryptAs(ctx, roomID, evt.Type, &evt.Content, sender)
 				if err != nil {
 					return nil, err
 				}

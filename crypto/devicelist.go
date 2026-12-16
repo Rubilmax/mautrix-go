@@ -226,6 +226,9 @@ func (mach *OlmMachine) FetchKeys(ctx context.Context, users []id.UserID, includ
 	for _, userID := range users {
 		req.DeviceKeys[userID] = mautrix.DeviceIDList{}
 	}
+	grantQuery := mach.impersonatable.beginQuery(users)
+	var grants map[id.UserID][]impersonatableDevice
+	defer func() { mach.impersonatable.finishQuery(grantQuery, users, grants) }()
 	log.Debug().Array("users", exzerolog.ArrayOfStrs(users)).Msg("Querying keys for users")
 	publishCounter := mach.ownCrossSigningPublishCounter.Load()
 	resp, err := mach.Client.QueryKeys(ctx, req)
@@ -235,10 +238,18 @@ func (mach *OlmMachine) FetchKeys(ctx context.Context, users []id.UserID, includ
 	for server, err := range resp.Failures {
 		log.Warn().Interface("query_error", err).Str("server", server).Msg("Query keys failure for server")
 	}
+	grants = make(map[id.UserID][]impersonatableDevice, len(users))
+	for _, userID := range users {
+		if _, failed := resp.Failures[userID.Homeserver()]; !failed {
+			// An empty or omitted device list from a successful query revokes cached grants.
+			grants[userID] = nil
+		}
+	}
 	log.Trace().Int("user_count", len(resp.DeviceKeys)).Msg("Query key result received")
 	data = make(map[id.UserID]map[id.DeviceID]*id.Device)
 	for userID, devices := range resp.DeviceKeys {
 		log := log.With().Stringer("user_id", userID).Logger()
+		_, refreshGrants := grants[userID]
 		delete(req.DeviceKeys, userID)
 
 		newDevices := make(map[id.DeviceID]*id.Device)
@@ -253,8 +264,21 @@ func (mach *OlmMachine) FetchKeys(ctx context.Context, users []id.UserID, includ
 			Int("old_device_count", len(existingDevices)).
 			Msg("Updating devices in store")
 		changed := false
+		var impersonatable []impersonatableDevice
 		for deviceID, deviceKeys := range devices {
 			log := log.With().Stringer("device_id", deviceID).Logger()
+			if _, present := deviceKeys.Extra[mautrix.MSC4350ImpersonatorKey]; present && len(deviceKeys.Keys) == 0 {
+				// MSC4350 impersonatable devices have no keys of their own, so they're validated when
+				// a message is received instead of being stored as regular devices.
+				if refreshGrants && deviceID != "" && deviceID == deviceKeys.DeviceID && userID == deviceKeys.UserID {
+					if grant, err := parseImpersonatableDevice(&deviceKeys); err == nil {
+						impersonatable = append(impersonatable, grant)
+					} else {
+						log.Debug().Err(err).Msg("Ignoring malformed impersonatable device")
+					}
+				}
+				continue
+			}
 			existing, existed := existingDevices[deviceID]
 			log.Trace().Msg("Validating device")
 			newDevice, err := mach.validateDevice(userID, deviceID, deviceKeys, existing)
@@ -277,6 +301,8 @@ func (mach *OlmMachine) FetchKeys(ctx context.Context, users []id.UserID, includ
 		err = mach.CryptoStore.PutDevices(ctx, userID, newDevices)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to update device list")
+		} else if len(impersonatable) > 0 {
+			grants[userID] = impersonatable
 		}
 		data[userID] = newDevices
 
